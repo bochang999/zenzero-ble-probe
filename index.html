@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZENzero 生データ記録</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: "Optimistic AI VF", system-ui, sans-serif;
+    font-size: 16px; line-height: 1.5;
+    margin: 0; padding: 16px;
+    background: Canvas; color: CanvasText;
+  }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  #state {
+    font-size: 16px; font-weight: 700;
+    padding: 10px 12px; border: 2px solid currentColor; border-radius: 12px;
+    margin-bottom: 16px;
+  }
+  button {
+    font-size: 18px; font-weight: 700;
+    min-height: 56px; min-width: 48px;
+    padding: 12px 20px; margin: 0 8px 12px 0;
+    border-radius: 12px; border: 2px solid currentColor;
+    background: Canvas; color: CanvasText;
+    cursor: pointer;
+  }
+  button:active { opacity: 0.6; }
+  #connectBtn { width: 100%; font-size: 22px; min-height: 72px; }
+  #latest {
+    font-family: ui-monospace, monospace;
+    font-size: 28px; font-weight: 700; word-break: break-all;
+    padding: 12px; border: 2px solid currentColor; border-radius: 12px;
+    margin-bottom: 8px; min-height: 64px;
+  }
+  #latestSub { font-family: ui-monospace, monospace; font-size: 16px; margin-bottom: 16px; word-break: break-all; }
+  .row { display: flex; gap: 8px; align-items: stretch; margin-bottom: 12px; }
+  .row input {
+    flex: 1; font-size: 18px; min-height: 56px;
+    padding: 8px 12px; border-radius: 12px; border: 2px solid currentColor;
+    background: Canvas; color: CanvasText; min-width: 0;
+  }
+  .row button { margin: 0; }
+  #log {
+    font-family: ui-monospace, monospace; font-size: 14px;
+    white-space: pre-wrap; word-break: break-all;
+    border: 1px solid currentColor; border-radius: 12px;
+    padding: 12px; height: 40vh; overflow-y: auto;
+  }
+  .note { font-size: 14px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<h1>ZENzero 生データ記録</h1>
+<div id="state">状態：未接続</div>
+<button id="connectBtn">ZENZEROに接続する</button>
+<div id="latest">（まだデータなし）</div>
+<div id="latestSub"></div>
+<div class="row">
+  <input id="memo" type="text" placeholder="実温メモ（例：80.6 お湯に入れた）">
+  <button id="markerBtn">マーカー</button>
+</div>
+<div>
+  <button id="readBtn">今の値を読む</button>
+  <button id="saveBtn">ログを保存</button>
+  <button id="copyBtn">ログをコピー</button>
+</div>
+<div class="row">
+  <input id="writeHex" type="text" placeholder="送信HEX（例：01 または 5354415254）">
+  <button id="writeBtn">送信</button>
+</div>
+<div id="log"></div>
+<p class="note">使い方：接続したら、プローブをお湯に入れたり冷水に移したりして、実温メモを入れてマーカーを押す。終わったらログを保存して送る。デバイスが一覧に出ないときは、スマホの位置情報をオン、Chromeの「付近のデバイス」権限を許可してから再試行する。</p>
+
+<script>
+const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5cc0000aaaa';
+const CHAR_UUID    = 'beb5483e-36e1-4688-b7f5-eacc0000aaaa';
+
+const stateEl = document.getElementById('state');
+const latestEl = document.getElementById('latest');
+const latestSubEl = document.getElementById('latestSub');
+const logEl = document.getElementById('log');
+let characteristic = null;
+let startTime = null;
+const lines = [];
+
+function now() {
+  const d = new Date();
+  const pad = (n, w=2) => String(n).padStart(w, '0');
+  const clock = pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()) + '.' + pad(d.getMilliseconds(), 3);
+  let rel = '';
+  if (startTime !== null) rel = ' +' + ((Date.now() - startTime) / 1000).toFixed(1) + 's';
+  return clock + rel;
+}
+function addLog(text) {
+  const line = now() + '  ' + text;
+  lines.push(line);
+  logEl.textContent += line + '\n';
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function hexOf(view) {
+  const bytes = [];
+  for (let i = 0; i < view.byteLength; i++) bytes.push(view.getUint8(i).toString(16).padStart(2, '0').toUpperCase());
+  return bytes.join('-');
+}
+function asciiOf(view) {
+  let s = '';
+  for (let i = 0; i < view.byteLength; i++) {
+    const b = view.getUint8(i);
+    s += (b >= 0x20 && b < 0x7f) ? String.fromCharCode(b) : '.';
+  }
+  return s;
+}
+function describe(view) {
+  const parts = ['len=' + view.byteLength, 'ascii="' + asciiOf(view) + '"'];
+  if (view.byteLength >= 2) parts.push('u16le=' + view.getUint16(0, true), 'i16le=' + view.getInt16(0, true));
+  if (view.byteLength >= 4) parts.push('u16le[2]=' + view.getUint16(2, true), 'f32le=' + view.getFloat32(0, true));
+  return parts.join(' ');
+}
+function onValue(event, kind) {
+  const view = event.target.value;
+  const hex = hexOf(view);
+  latestEl.textContent = hex;
+  latestSubEl.textContent = describe(view);
+  addLog(kind + ' ' + hex + '  ' + describe(view));
+}
+
+document.getElementById('connectBtn').addEventListener('click', async () => {
+  if (!navigator.bluetooth) {
+    stateEl.textContent = '状態：このブラウザはBluetooth非対応（AndroidのChromeで開いてください）';
+    return;
+  }
+  try {
+    stateEl.textContent = '状態：デバイス選択中…';
+    const device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: [SERVICE_UUID]
+    });
+    device.addEventListener('gattserverdisconnected', () => {
+      stateEl.textContent = '状態：切断されました';
+      addLog('DISCONNECTED');
+    });
+    stateEl.textContent = '状態：接続中…（' + (device.name || '名前なし') + '）';
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    characteristic = await service.getCharacteristic(CHAR_UUID);
+    await characteristic.startNotifications();
+    characteristic.addEventListener('characteristicvaluechanged', (e) => onValue(e, 'NOTIFY'));
+    startTime = Date.now();
+    stateEl.textContent = '状態：接続済み・通知受信中（' + (device.name || '') + '）';
+    addLog('CONNECTED ' + (device.name || ''));
+  } catch (err) {
+    stateEl.textContent = '状態：失敗 ' + err.message;
+    addLog('ERROR ' + err.message);
+  }
+});
+
+document.getElementById('readBtn').addEventListener('click', async () => {
+  if (!characteristic) { addLog('READ（未接続）'); return; }
+  try {
+    const view = await characteristic.readValue();
+    const hex = hexOf(view);
+    latestEl.textContent = hex;
+    latestSubEl.textContent = describe(view);
+    addLog('READ ' + hex + '  ' + describe(view));
+  } catch (err) {
+    addLog('READ ERROR ' + err.message);
+  }
+});
+
+document.getElementById('writeBtn').addEventListener('click', async () => {
+  if (!characteristic) { addLog('WRITE（未接続）'); return; }
+  const raw = document.getElementById('writeHex').value.replace(/[^0-9a-fA-F]/g, '');
+  if (!raw || raw.length % 2 !== 0) { addLog('WRITE 入力が不正（偶数桁のHEXで）'); return; }
+  const bytes = new Uint8Array(raw.length / 2);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(raw.substr(i * 2, 2), 16);
+  try {
+    await characteristic.writeValueWithResponse(bytes);
+    addLog('WRITE ' + raw.toUpperCase());
+  } catch (err) {
+    addLog('WRITE ERROR ' + err.message);
+  }
+});
+
+document.getElementById('markerBtn').addEventListener('click', () => {
+  const memo = document.getElementById('memo').value.trim();
+  addLog('MARKER ' + (memo || '（メモなし）'));
+});
+
+document.getElementById('saveBtn').addEventListener('click', () => {
+  const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'zenzero-raw-log.txt';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+
+document.getElementById('copyBtn').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'));
+    addLog('（ログをコピーした）');
+  } catch (err) {
+    addLog('COPY ERROR ' + err.message);
+  }
+});
+</script>
+</body>
+</html>
