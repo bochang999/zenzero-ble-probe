@@ -53,7 +53,7 @@
 </style>
 </head>
 <body>
-<h1>ZENzero 生データ記録 v4</h1>
+<h1>ZENzero 生データ記録 v5</h1>
 <div id="state">状態：未接続</div>
 <button id="connectBtn">ZENZEROに接続する</button>
 <div id="latest">（まだデータなし）</div>
@@ -93,10 +93,13 @@ let pollTimer = null;
 let lastPollHex = '';
 const lines = [];
 
+let pollBusy = false;
 function startPolling(ch) {
   if (pollTimer) clearInterval(pollTimer);
-  addLog('POLL START 1秒ごとにREAD（変化したときだけ記録）');
+  addLog('KEEPALIVE START 2秒ごとにREAD（変化したときだけ記録）');
   pollTimer = setInterval(async () => {
+    if (pollBusy) return;
+    pollBusy = true;
     try {
       const view = await ch.readValue();
       const hex = hexOf(view);
@@ -108,10 +111,10 @@ function startPolling(ch) {
       }
     } catch (err) {
       addLog('POLL ERROR ' + err.name + ': ' + err.message);
-      clearInterval(pollTimer);
-      pollTimer = null;
+    } finally {
+      pollBusy = false;
     }
-  }, 1000);
+  }, 2000);
 }
 
 function now() {
@@ -265,6 +268,13 @@ document.getElementById('connectBtn').addEventListener('click', async () => {
       } catch (err) {
         addLog('READ ERROR ' + err.name + ': ' + err.message);
       }
+      startPolling(characteristic);
+    }
+    try {
+      await navigator.wakeLock.request('screen');
+      addLog('WAKE LOCK ON（画面を点けたままにする）');
+    } catch (err) {
+      addLog('WAKE LOCK 失敗 (' + err.name + ': ' + err.message + ')');
     }
   } catch (err) {
     stateEl.textContent = '状態：失敗 ' + err.name + ': ' + err.message;
