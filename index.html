@@ -53,7 +53,7 @@
 </style>
 </head>
 <body>
-<h1>ZENzero 生データ記録</h1>
+<h1>ZENzero 生データ記録 v2</h1>
 <div id="state">状態：未接続</div>
 <button id="connectBtn">ZENZEROに接続する</button>
 <div id="latest">（まだデータなし）</div>
@@ -75,8 +75,13 @@
 <p class="note">使い方：接続したら、プローブをお湯に入れたり冷水に移したりして、実温メモを入れてマーカーを押す。終わったらログを保存して送る。デバイスが一覧に出ないときは、スマホの位置情報をオン、Chromeの「付近のデバイス」権限を許可してから再試行する。</p>
 
 <script>
-const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5cc0000aaaa';
-const CHAR_UUID    = 'beb5483e-36e1-4688-b7f5-eacc0000aaaa';
+// APK解析で見つかった候補UUID全部。どれが実機のサービスか、接続時に総当たりで確かめる
+const CANDIDATE_SERVICES = [
+  '4fafc201-1fb5-459e-8fcc-c5cc0000aaaa',
+  'beb5483e-36e1-4688-b7f5-eacc0000aaaa',
+  '5f6855be-1bf0-459c-a3d1-c6cc1111bbbb',
+  'ca9dab9f-3d6f-4125-8ecd-74cc1111bbbb'
+];
 
 const stateEl = document.getElementById('state');
 const latestEl = document.getElementById('latest');
@@ -126,6 +131,16 @@ function onValue(event, kind) {
   latestSubEl.textContent = describe(view);
   addLog(kind + ' ' + hex + '  ' + describe(view));
 }
+function propsOf(ch) {
+  const p = ch.properties;
+  const names = [];
+  if (p.read) names.push('READ');
+  if (p.write) names.push('WRITE');
+  if (p.writeWithoutResponse) names.push('WRITE_NR');
+  if (p.notify) names.push('NOTIFY');
+  if (p.indicate) names.push('INDICATE');
+  return names.join(',');
+}
 
 document.getElementById('connectBtn').addEventListener('click', async () => {
   if (!navigator.bluetooth) {
@@ -136,24 +151,62 @@ document.getElementById('connectBtn').addEventListener('click', async () => {
     stateEl.textContent = '状態：デバイス選択中…';
     const device = await navigator.bluetooth.requestDevice({
       acceptAllDevices: true,
-      optionalServices: [SERVICE_UUID]
+      optionalServices: CANDIDATE_SERVICES
     });
+    addLog('SELECTED name="' + (device.name || '(名前なし)') + '" id=' + device.id);
     device.addEventListener('gattserverdisconnected', () => {
       stateEl.textContent = '状態：切断されました';
       addLog('DISCONNECTED');
     });
     stateEl.textContent = '状態：接続中…（' + (device.name || '名前なし') + '）';
     const server = await device.gatt.connect();
-    const service = await server.getPrimaryService(SERVICE_UUID);
-    characteristic = await service.getCharacteristic(CHAR_UUID);
-    await characteristic.startNotifications();
-    characteristic.addEventListener('characteristicvaluechanged', (e) => onValue(e, 'NOTIFY'));
+    addLog('GATT CONNECTED');
     startTime = Date.now();
-    stateEl.textContent = '状態：接続済み・通知受信中（' + (device.name || '') + '）';
-    addLog('CONNECTED ' + (device.name || ''));
+
+    let subscribed = null;
+    for (const uuid of CANDIDATE_SERVICES) {
+      let service;
+      try {
+        service = await server.getPrimaryService(uuid);
+      } catch (err) {
+        addLog('SERVICE ' + uuid + ' -> なし (' + err.name + ': ' + err.message + ')');
+        continue;
+      }
+      addLog('SERVICE ' + uuid + ' -> あり');
+      let chars = [];
+      try {
+        chars = await service.getCharacteristics();
+      } catch (err) {
+        addLog('  getCharacteristics 失敗 (' + err.name + ': ' + err.message + ')');
+        continue;
+      }
+      for (const ch of chars) {
+        addLog('  CHAR ' + ch.uuid + ' [' + propsOf(ch) + ']');
+        if (!subscribed && (ch.properties.notify || ch.properties.indicate)) {
+          try {
+            await ch.startNotifications();
+            ch.addEventListener('characteristicvaluechanged', (e) => onValue(e, 'NOTIFY'));
+            subscribed = ch;
+            addLog('  -> 通知購読OK');
+          } catch (err) {
+            addLog('  -> 通知購読失敗 (' + err.name + ': ' + err.message + ')');
+          }
+        }
+        if (!characteristic && ch.properties.read) characteristic = ch;
+      }
+      if (subscribed) characteristic = subscribed;
+    }
+
+    if (subscribed) {
+      stateEl.textContent = '状態：接続済み・通知受信中（' + (device.name || '') + '）';
+      addLog('READY 通知待ち');
+    } else {
+      stateEl.textContent = '状態：接続できたが通知の購読先が見つからない（ログを送ってください）';
+      addLog('NO SUBSCRIPTION');
+    }
   } catch (err) {
-    stateEl.textContent = '状態：失敗 ' + err.message;
-    addLog('ERROR ' + err.message);
+    stateEl.textContent = '状態：失敗 ' + err.name + ': ' + err.message;
+    addLog('ERROR ' + err.name + ': ' + err.message);
   }
 });
 
@@ -166,7 +219,7 @@ document.getElementById('readBtn').addEventListener('click', async () => {
     latestSubEl.textContent = describe(view);
     addLog('READ ' + hex + '  ' + describe(view));
   } catch (err) {
-    addLog('READ ERROR ' + err.message);
+    addLog('READ ERROR ' + err.name + ': ' + err.message);
   }
 });
 
@@ -180,7 +233,7 @@ document.getElementById('writeBtn').addEventListener('click', async () => {
     await characteristic.writeValueWithResponse(bytes);
     addLog('WRITE ' + raw.toUpperCase());
   } catch (err) {
-    addLog('WRITE ERROR ' + err.message);
+    addLog('WRITE ERROR ' + err.name + ': ' + err.message);
   }
 });
 
