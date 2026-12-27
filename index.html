@@ -53,7 +53,7 @@
 </style>
 </head>
 <body>
-<h1>ZENzero 生データ記録 v5</h1>
+<h1>ZENzero 生データ記録 v6</h1>
 <div id="state">状態：未接続</div>
 <button id="connectBtn">ZENZEROに接続する</button>
 <div id="latest">（まだデータなし）</div>
@@ -96,7 +96,7 @@ const lines = [];
 let pollBusy = false;
 function startPolling(ch) {
   if (pollTimer) clearInterval(pollTimer);
-  addLog('KEEPALIVE START 2秒ごとにREAD（変化したときだけ記録）');
+  addLog('KEEPALIVE START 1秒ごとにREAD（変化したときだけ記録）');
   pollTimer = setInterval(async () => {
     if (pollBusy) return;
     pollBusy = true;
@@ -105,8 +105,7 @@ function startPolling(ch) {
       const hex = hexOf(view);
       if (hex !== lastPollHex) {
         lastPollHex = hex;
-        latestEl.textContent = hex;
-        latestSubEl.textContent = describe(view);
+        showValue(view);
         addLog('POLL ' + hex + '  ' + describe(view));
       }
     } catch (err) {
@@ -114,7 +113,7 @@ function startPolling(ch) {
     } finally {
       pollBusy = false;
     }
-  }, 2000);
+  }, 1000);
 }
 
 function now() {
@@ -146,16 +145,39 @@ function asciiOf(view) {
 }
 function describe(view) {
   const parts = ['len=' + view.byteLength, 'ascii="' + asciiOf(view) + '"'];
-  if (view.byteLength >= 2) parts.push('u16le=' + view.getUint16(0, true), 'i16le=' + view.getInt16(0, true));
+  if (view.byteLength >= 2) {
+    const v = view.getUint16(0, true);
+    parts.push('u16le=' + v, 'i16le=' + view.getInt16(0, true));
+    parts.push(v >= 900 ? 'temp=欠測' : 'temp=' + v + '℃');
+  }
   if (view.byteLength >= 4) parts.push('u16le[2]=' + view.getUint16(2, true), 'f32le=' + view.getFloat32(0, true));
   return parts.join(' ');
+}
+let lastValidTemp = null;
+let dropoutCount = 0;
+let inDropout = false;
+function showValue(view) {
+  if (view.byteLength >= 2) {
+    const v = view.getUint16(0, true);
+    if (v >= 900) {
+      if (!inDropout) { dropoutCount++; inDropout = true; }
+      latestEl.textContent = '欠測（' + v + '）直前 ' + (lastValidTemp === null ? 'なし' : lastValidTemp + '℃');
+    } else {
+      inDropout = false;
+      lastValidTemp = v;
+      latestEl.textContent = v + ' ℃';
+    }
+    latestSubEl.textContent = hexOf(view) + '  ' + describe(view) + '  欠測回数=' + dropoutCount;
+  } else {
+    latestEl.textContent = hexOf(view);
+    latestSubEl.textContent = describe(view);
+  }
 }
 let receiving = false;
 function onValue(event, kind) {
   const view = event.target.value;
   const hex = hexOf(view);
-  latestEl.textContent = hex;
-  latestSubEl.textContent = describe(view);
+  showValue(view);
   addLog(kind + ' ' + hex + '  ' + describe(view));
   if (kind === 'NOTIFY' && !receiving) {
     receiving = true;
@@ -287,8 +309,7 @@ document.getElementById('readBtn').addEventListener('click', async () => {
   try {
     const view = await characteristic.readValue();
     const hex = hexOf(view);
-    latestEl.textContent = hex;
-    latestSubEl.textContent = describe(view);
+    showValue(view);
     addLog('READ ' + hex + '  ' + describe(view));
   } catch (err) {
     addLog('READ ERROR ' + err.name + ': ' + err.message);
