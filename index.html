@@ -53,7 +53,7 @@
 </style>
 </head>
 <body>
-<h1>ZENzero 生データ記録 v3</h1>
+<h1>ZENzero 生データ記録 v4</h1>
 <div id="state">状態：未接続</div>
 <button id="connectBtn">ZENZEROに接続する</button>
 <div id="latest">（まだデータなし）</div>
@@ -147,12 +147,17 @@ function describe(view) {
   if (view.byteLength >= 4) parts.push('u16le[2]=' + view.getUint16(2, true), 'f32le=' + view.getFloat32(0, true));
   return parts.join(' ');
 }
+let receiving = false;
 function onValue(event, kind) {
   const view = event.target.value;
   const hex = hexOf(view);
   latestEl.textContent = hex;
   latestSubEl.textContent = describe(view);
   addLog(kind + ' ' + hex + '  ' + describe(view));
+  if (kind === 'NOTIFY' && !receiving) {
+    receiving = true;
+    stateEl.textContent = '状態：接続済み・通知受信中';
+  }
 }
 function propsOf(ch) {
   const p = ch.properties;
@@ -245,12 +250,13 @@ document.getElementById('connectBtn').addEventListener('click', async () => {
       if (subscribed) characteristic = subscribed;
     }
 
+    receiving = false;
     if (subscribed) {
       stateEl.textContent = '状態：接続済み・通知受信中（' + (device.name || '') + '）';
       addLog('READY 通知待ち');
     } else {
-      addLog('NO SUBSCRIPTION');
-      stateEl.textContent = '状態：通知は購読できず。READポーリングで記録中（' + (device.name || '') + '）';
+      addLog('NO SUBSCRIPTION（購読手続きは失敗。通知が流れ始めるか待つ）');
+      stateEl.textContent = '状態：接続済み・通知待ち（' + (device.name || '') + '）';
     }
     if (characteristic) {
       try {
@@ -259,7 +265,6 @@ document.getElementById('connectBtn').addEventListener('click', async () => {
       } catch (err) {
         addLog('READ ERROR ' + err.name + ': ' + err.message);
       }
-      startPolling(characteristic);
     }
   } catch (err) {
     stateEl.textContent = '状態：失敗 ' + err.name + ': ' + err.message;
