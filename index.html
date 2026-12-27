@@ -53,7 +53,7 @@
 </style>
 </head>
 <body>
-<h1>ZENzero 生データ記録 v2</h1>
+<h1>ZENzero 生データ記録 v3</h1>
 <div id="state">状態：未接続</div>
 <button id="connectBtn">ZENZEROに接続する</button>
 <div id="latest">（まだデータなし）</div>
@@ -89,7 +89,30 @@ const latestSubEl = document.getElementById('latestSub');
 const logEl = document.getElementById('log');
 let characteristic = null;
 let startTime = null;
+let pollTimer = null;
+let lastPollHex = '';
 const lines = [];
+
+function startPolling(ch) {
+  if (pollTimer) clearInterval(pollTimer);
+  addLog('POLL START 1秒ごとにREAD（変化したときだけ記録）');
+  pollTimer = setInterval(async () => {
+    try {
+      const view = await ch.readValue();
+      const hex = hexOf(view);
+      if (hex !== lastPollHex) {
+        lastPollHex = hex;
+        latestEl.textContent = hex;
+        latestSubEl.textContent = describe(view);
+        addLog('POLL ' + hex + '  ' + describe(view));
+      }
+    } catch (err) {
+      addLog('POLL ERROR ' + err.name + ': ' + err.message);
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }, 1000);
+}
 
 function now() {
   const d = new Date();
@@ -157,6 +180,7 @@ document.getElementById('connectBtn').addEventListener('click', async () => {
     device.addEventListener('gattserverdisconnected', () => {
       stateEl.textContent = '状態：切断されました';
       addLog('DISCONNECTED');
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     });
     stateEl.textContent = '状態：接続中…（' + (device.name || '名前なし') + '）';
     const server = await device.gatt.connect();
@@ -182,17 +206,41 @@ document.getElementById('connectBtn').addEventListener('click', async () => {
       }
       for (const ch of chars) {
         addLog('  CHAR ' + ch.uuid + ' [' + propsOf(ch) + ']');
+        if (!characteristic && ch.properties.read) characteristic = ch;
         if (!subscribed && (ch.properties.notify || ch.properties.indicate)) {
+          ch.addEventListener('characteristicvaluechanged', (e) => onValue(e, 'NOTIFY'));
+          // 記述子（CCCD=00002902 があるか）を確認
+          let cccd = null;
+          try {
+            const descs = await ch.getDescriptors();
+            for (const d of descs) {
+              addLog('  DESC ' + d.uuid);
+              if (d.uuid.startsWith('00002902')) cccd = d;
+            }
+            if (descs.length === 0) addLog('  DESC なし');
+          } catch (err) {
+            addLog('  getDescriptors 失敗 (' + err.name + ': ' + err.message + ')');
+          }
           try {
             await ch.startNotifications();
-            ch.addEventListener('characteristicvaluechanged', (e) => onValue(e, 'NOTIFY'));
             subscribed = ch;
             addLog('  -> 通知購読OK');
           } catch (err) {
             addLog('  -> 通知購読失敗 (' + err.name + ': ' + err.message + ')');
+            if (cccd) {
+              for (const val of [[0x01, 0x00], [0x02, 0x00]]) {
+                try {
+                  await cccd.writeValue(new Uint8Array(val));
+                  addLog('  -> CCCD手書きOK [' + val.map(b => b.toString(16).padStart(2, '0')).join(' ') + ']');
+                  subscribed = ch;
+                  break;
+                } catch (err2) {
+                  addLog('  -> CCCD手書き失敗 [' + val.map(b => b.toString(16).padStart(2, '0')).join(' ') + '] (' + err2.name + ': ' + err2.message + ')');
+                }
+              }
+            }
           }
         }
-        if (!characteristic && ch.properties.read) characteristic = ch;
       }
       if (subscribed) characteristic = subscribed;
     }
@@ -201,8 +249,17 @@ document.getElementById('connectBtn').addEventListener('click', async () => {
       stateEl.textContent = '状態：接続済み・通知受信中（' + (device.name || '') + '）';
       addLog('READY 通知待ち');
     } else {
-      stateEl.textContent = '状態：接続できたが通知の購読先が見つからない（ログを送ってください）';
       addLog('NO SUBSCRIPTION');
+      stateEl.textContent = '状態：通知は購読できず。READポーリングで記録中（' + (device.name || '') + '）';
+    }
+    if (characteristic) {
+      try {
+        const view = await characteristic.readValue();
+        addLog('READ ' + hexOf(view) + '  ' + describe(view));
+      } catch (err) {
+        addLog('READ ERROR ' + err.name + ': ' + err.message);
+      }
+      startPolling(characteristic);
     }
   } catch (err) {
     stateEl.textContent = '状態：失敗 ' + err.name + ': ' + err.message;
